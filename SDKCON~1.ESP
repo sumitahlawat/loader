@@ -1,0 +1,31 @@
+# ---------------------------------------------------------------------------
+# ESP32 (original Xtensa dual-core) specifics.
+#
+# Applied on top of sdkconfig.defaults by `idf.py set-target esp32`.
+# ---------------------------------------------------------------------------
+
+# The ESP32 has a dual-mode controller. Restrict it to BLE: this drops the
+# Classic BT protocol stack from the build, and nimble_port_init() additionally
+# calls esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT) for us on this
+# target, handing the Classic BT controller RAM back to the heap.
+CONFIG_BTDM_CTRL_MODE_BLE_ONLY=y
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=n
+CONFIG_BTDM_CTRL_MODE_BTDM=n
+
+# One peer at a time is all an OTA target needs. Default is 3, and each slot
+# costs about 1 KB of static DRAM in the controller.
+CONFIG_BTDM_CTRL_BLE_MAX_CONN=1
+
+# ---------------------------------------------------------------------------
+# NimBLE mbuf pool.
+#
+# On the ESP32 the msys_1 pool defaults to 12 blocks of 256 bytes. Every
+# ~463-byte OTA packet needs two of them, and with several packets in flight
+# plus our outgoing indications that pool runs dry, which shows up as dropped
+# writes and a stalled transfer rather than a clean error. Doubling the block
+# count costs ~3 KB of heap.
+#
+# Note the symbol has an underscore before the 1. CONFIG_BT_NIMBLE_MSYS1_...
+# is the old spelling and only still resolves through a rename shim.
+# ---------------------------------------------------------------------------
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=24
