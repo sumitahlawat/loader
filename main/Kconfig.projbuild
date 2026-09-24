@@ -1,0 +1,244 @@
+menu "BLE OTA Example Configuration"
+
+    config BLE_OTA_DEVICE_NAME
+        string "BLE device name"
+        default "MYLOADER"
+        help
+            Name advertised by the device. The Espressif BLE OTA app does not
+            filter on a name prefix, but a device with no name at all is
+            skipped by its scanner, so this must be non-empty.
+
+    config BLE_OTA_FW_REVISION
+        string "Firmware revision string (DIS 0x2A26)"
+        default "1.0.0"
+        help
+            Reported through the Device Information Service. Bump this in the
+            new image so you can tell on the serial log that the OTA landed.
+
+    config BLE_OTA_ADV_WINDOW_MS
+        int "Advertising window after power-on (ms, 0 = never stop)"
+        default 60000
+        range 0 3600000
+        help
+            The device advertises for this long after boot and then goes quiet,
+            so the radio is only discoverable during a start-up update window.
+
+            Measured from power-on, not from BLE init, and it does not pause
+            while a client is connected. Closing the window only stops
+            advertising -- an update already in progress is never interrupted.
+
+            One exception: if the link drops while a transfer is half-written,
+            advertising reopens so the update can be retried. Without that, a
+            dropped connection would leave the board needing a power cycle.
+
+            Set to 0 to advertise indefinitely.
+
+    config BLE_OTA_PKT_QUEUE_DEPTH
+        int "Inbound packet queue depth"
+        default 24
+        range 8 128
+        help
+            Number of received ATT payloads buffered between the NimBLE host
+            task and the OTA task. Each slot holds one heap allocation of up to
+            the negotiated MTU. The client waits for a per-sector ACK, so at
+            most one sector's worth of packets is ever in flight.
+
+    config CUSTOM_SVC_NOTIFY_PERIOD_MS
+        int "Custom service notification period (ms)"
+        default 1000
+        range 50 60000
+        help
+            How often the custom service's notify characteristic sends its
+            incrementing uint32 counter, while a client is subscribed.
+
+endmenu
+
+menu "Board Peripherals"
+
+    config BOARD_PERIPHERALS_ENABLE
+        bool "Bring up the ADS1256 and MCP23017 at boot"
+        default y
+        help
+            Initialises the SPI and I2C buses and both peripherals from
+            app_main(). Turn off to build the BLE half of the project on a
+            board that has no analog front end attached.
+
+menu "ADS1256 (SPI)"
+    depends on BOARD_PERIPHERALS_ENABLE
+
+    choice BOARD_ADS1256_SPI_HOST
+        prompt "SPI host"
+        default BOARD_ADS1256_SPI3
+        help
+            SPI3 is the old VSPI. Its IOMUX pins on the ESP32 are SCLK 18,
+            MISO 19, MOSI 23; using exactly those avoids the GPIO matrix,
+            which costs ~25 ns of input delay.
+
+        config BOARD_ADS1256_SPI2
+            bool "SPI2_HOST"
+        config BOARD_ADS1256_SPI3
+            bool "SPI3_HOST"
+    endchoice
+
+    config BOARD_ADS1256_PIN_SCLK
+        int "SCLK GPIO"
+        default 18
+    config BOARD_ADS1256_PIN_MISO
+        int "MISO GPIO (ADS1256 DOUT)"
+        default 19
+    config BOARD_ADS1256_PIN_MOSI
+        int "MOSI GPIO (ADS1256 DIN)"
+        default 23
+
+    config BOARD_ADS1256_A_PIN_CS
+        int "ADC 0: CS GPIO"
+        default 5
+    config BOARD_ADS1256_A_PIN_DRDY
+        int "ADC 0: DRDY GPIO"
+        default 25
+        help
+            Each ADS1256 needs its own DRDY line. DRDY is a push-pull output
+            with no documented high-impedance state, so the two must not be
+            wired together.
+    config BOARD_ADS1256_A_PIN_RESET
+        int "ADC 0: RESET GPIO (-1 if tied high)"
+        default -1
+    config BOARD_ADS1256_A_PIN_PDWN
+        int "ADC 0: SYNC/PDWN GPIO (-1 if tied high)"
+        default 22
+        help
+            The SYNC/PDWN pin is dual-function: when CS is high it powers the
+            device down (active low); when CS is low it acts as a hardware
+            SYNC. Set to -1 if the pin is tied to DVDD through a pull-up or
+            directly. If driven by a GPIO the driver holds it high during
+            normal operation.
+
+    config BOARD_ADS1256_B_PIN_CS
+        int "ADC 1: CS GPIO"
+        default 27
+    config BOARD_ADS1256_B_PIN_DRDY
+        int "ADC 1: DRDY GPIO"
+        default 26
+    config BOARD_ADS1256_B_PIN_RESET
+        int "ADC 1: RESET GPIO (-1 if tied high)"
+        default -1
+    config BOARD_ADS1256_B_PIN_PDWN
+        int "ADC 1: SYNC/PDWN GPIO (-1 if tied high)"
+        default -1
+        help
+            See ADC 0 SYNC/PDWN help above.
+
+    config BOARD_ADS1256_SCLK_HZ
+        int "SPI clock (Hz)"
+        default 1700000
+        help
+            The datasheet limit is fCLKIN/4, i.e. 1.92 MHz with the usual
+            7.68 MHz crystal. The default leaves margin because the ESP32
+            divides 80 MHz by an integer and may land above the request; the
+            driver checks the achieved frequency at init and refuses to run
+            over the limit.
+
+    config BOARD_ADS1256_FCLKIN_HZ
+        int "Crystal / CLKIN frequency (Hz)"
+        default 7680000
+        help
+            All the datasheet timings scale with this, as do the data rates in
+            the DRATE table.
+
+    config BOARD_ADS1256_VREF_MV
+        int "Reference voltage (mV)"
+        default 2500
+        help
+            Voltage across REFP-REFN. Full scale is +-2*Vref/gain, so 2500 mV
+            at gain 1 gives a +-5 V input range.
+
+    config BOARD_ADS1256_RATE_CODE
+        hex "DRATE register value"
+        default 0xA1
+        range 0x03 0xF0
+        help
+            Only the codes from the datasheet table are valid; anything else
+            gives undefined behaviour. 0xF0=30k 0xE0=15k 0xD0=7.5k 0xC0=3750
+            0xB0=2000 0xA1=1000 0x92=500 0x82=100 0x72=60 0x63=50 0x53=30
+            0x43=25 0x33=15 0x23=10 0x13=5 0x03=2.5 SPS.
+
+    config BOARD_ADS1256_PGA
+        int "PGA setting (0=x1, 1=x2, 2=x4, 3=x8, 4=x16, 5=x32, 6=x64)"
+        default 0
+        range 0 6
+
+    config BOARD_ADS1256_BUFFER_EN
+        bool "Enable the analog input buffer"
+        default y
+        help
+            Raises the input impedance considerably, at the cost of a reduced
+            common-mode range. Turn off if your source can drive the ADC
+            directly and you need the full input range.
+
+    config BOARD_ADC_MONITOR_ENABLE
+        bool "Run a background task that sweeps all 16 channels"
+        default y
+        help
+            Reads AIN0-AIN7 on both ADCs against AINCOM and logs the voltages
+            on a fixed cadence. Handy for bring-up, and the latest sweep stays
+            available through adc_monitor_get_volts() for your own code.
+
+    config BOARD_ADC_MONITOR_PERIOD_MS
+        int "Sweep period (ms)"
+        depends on BOARD_ADC_MONITOR_ENABLE
+        default 1000
+        range 50 3600000
+        help
+            A full 16-channel sweep costs roughly two conversion periods per
+            channel, so at the 1000 SPS default it takes about 40 ms. At very
+            low data rates a sweep can outlast the period -- the task logs a
+            warning and keeps going rather than falling silently behind.
+
+    config BOARD_ADC_MONITOR_LOG
+        bool "Log each sweep"
+        depends on BOARD_ADC_MONITOR_ENABLE
+        default y
+        help
+            Turn off to keep the cached values updated without the serial
+            output.
+
+endmenu
+
+menu "MCP23017 (I2C)"
+    depends on BOARD_PERIPHERALS_ENABLE
+
+    config BOARD_MCP23017_I2C_PORT
+        int "I2C port number"
+        default 0
+        range 0 1
+
+    config BOARD_MCP23017_PIN_SDA
+        int "SDA GPIO"
+        default 21
+    config BOARD_MCP23017_PIN_SCL
+        int "SCL GPIO"
+        default 22
+
+    config BOARD_MCP23017_ADDRESS
+        hex "I2C address"
+        default 0x27
+        range 0x20 0x27
+        help
+            Set by the A2/A1/A0 pins: 0x20 with all three tied low, 0x27 with
+            all three tied high.
+
+    config BOARD_MCP23017_SCL_HZ
+        int "SCL frequency (Hz)"
+        default 400000
+
+    config BOARD_MCP23017_INTERNAL_PULLUP
+        bool "Use the ESP32 internal pull-ups on SDA/SCL"
+        default n
+        help
+            The internal pull-ups are around 45 kOhm, which is too weak for
+            reliable 400 kHz operation. Fit external 2.2k-4.7k resistors and
+            leave this off; it is only useful for bring-up on a breadboard.
+
+endmenu
+
+endmenu
